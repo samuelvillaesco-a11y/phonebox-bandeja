@@ -1,5 +1,7 @@
 # PhoneBox Bandeja
 
+🇲🇽 Español · 🇺🇸 [English](README.en.md)
+
 Ícono de bandeja para [PhoneBox](https://github.com/ersinkoc/phonebox) en Linux (KDE y cualquier escritorio con
 StatusNotifierItem). PhoneBox trae bandeja solo en Windows; en Linux sus ajustes viven en el navegador.
 
