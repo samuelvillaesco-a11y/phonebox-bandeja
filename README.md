@@ -17,4 +17,4 @@ cp phonebox-bandeja.desktop ~/.config/autostart/ ~/.local/share/applications/
 Requisitos: Rust 1.85+, agente PhoneBox como servicio `phonebox` de systemd --user, Chrome flatpak (si no, usa el navegador por defecto).
 
 ## Licencia
-[PolyForm Noncommercial 1.0.0](LICENSE): uso personal libre; uso comercial solo con permiso.
+[MIT](LICENSE), igual que PhoneBox, para poder proponerlo al proyecto original.
