@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PhoneBox (bandeja)
+Comment=Ícono de bandeja del agente PhoneBox
+Exec=phonebox-bandeja
+Icon=smartphone
+Categories=Utility;
+X-KDE-autostart-after=panel
