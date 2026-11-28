@@ -46,11 +46,18 @@ fn consultar() -> Estado {
 }
 
 fn abrir_ajustes() {
-    // Ventana de app (sin pestañas ni barra); si no hay Chrome flatpak, el navegador por defecto.
-    let chrome = Command::new("flatpak")
-        .args(["run", "com.google.Chrome", &format!("--app={AGENTE}"), "--class=PhoneBox"])
-        .spawn();
-    if chrome.is_err() {
+    // Ventana de app (sin pestañas ni barra) con Brave; si no está, el navegador por defecto (Zen).
+    let hay_brave = Command::new("flatpak")
+        .args(["info", "com.brave.Browser"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let brave = hay_brave.then(|| {
+        Command::new("flatpak")
+            .args(["run", "com.brave.Browser", &format!("--app={AGENTE}"), "--class=PhoneBox"])
+            .spawn()
+    });
+    if !matches!(brave, Some(Ok(_))) {
         let _ = Command::new("xdg-open").arg(AGENTE).spawn();
     }
 }
