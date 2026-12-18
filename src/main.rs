@@ -2,7 +2,8 @@
 //! Solo habla con 127.0.0.1:8765; no toca el código del agente.
 use ksni::blocking::TrayMethods;
 use ksni::menu::StandardItem;
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const AGENTE: &str = "http://127.0.0.1:8765";
@@ -59,19 +60,37 @@ fn consultar() -> Estado {
     estado_de(resp.as_deref(), ahora)
 }
 
-fn abrir_ajustes() {
-    // Ventana de app (sin pestañas ni barra) con Brave; si no está, el navegador por defecto (Zen).
-    let hay_brave = Command::new("flatpak")
-        .args(["info", "com.brave.Browser"])
-        .stdout(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    let brave = hay_brave.then(|| {
-        lanzar(Command::new("flatpak").args(["run", "com.brave.Browser", &format!("--app={AGENTE}"), "--class=PhoneBox"]))
+/// Ventana propia con los ajustes del agente (WebKitGTK embebido; sin navegador).
+/// Corre en otro proceso (`phonebox-bandeja --ajustes`) para que un fallo de la ventana no tumbe la bandeja.
+fn ventana_ajustes() {
+    use tao::dpi::LogicalSize;
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::platform::unix::WindowExtUnix;
+    use tao::window::WindowBuilder;
+    use wry::{WebViewBuilder, WebViewBuilderExtUnix};
+    let eventos = EventLoop::new();
+    let Ok(ventana) = WindowBuilder::new().with_title("PhoneBox").with_inner_size(LogicalSize::new(1100.0, 760.0)).build(&eventos)
+    else { eprintln!("phonebox-bandeja: no pude crear la ventana"); std::process::exit(1) };
+    // build_gtk sirve en X11 y en Wayland (build solo en X11).
+    let Some(caja) = ventana.default_vbox() else { std::process::exit(1) };
+    let Ok(_web) = WebViewBuilder::new().with_url(AGENTE).build_gtk(caja)
+    else { eprintln!("phonebox-bandeja: no pude crear el visor web"); std::process::exit(1) };
+    eventos.run(move |e, _, flujo| {
+        *flujo = ControlFlow::Wait;
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = e { *flujo = ControlFlow::Exit }
     });
-    if !matches!(brave, Some(Ok(_))) {
-        let _ = lanzar(Command::new("xdg-open").arg(AGENTE));
+}
+
+/// Abre la ventana de ajustes; si ya hay una abierta no abre otra.
+fn abrir_ajustes() {
+    static ABIERTA: Mutex<Option<Child>> = Mutex::new(None);
+    let mut abierta = ABIERTA.lock().unwrap_or_else(|e| e.into_inner());
+    if abierta.as_mut().is_some_and(|h| h.try_wait().ok().flatten().is_none()) {
+        return;
     }
+    let Ok(yo) = std::env::current_exe() else { return };
+    *abierta = Command::new(yo).arg("--ajustes").spawn().ok(); // el hijo se espera arriba con try_wait
 }
 
 impl ksni::Tray for Bandeja {
@@ -111,6 +130,9 @@ impl Bandeja {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--ajustes") {
+        return ventana_ajustes();
+    }
     // Si el panel aún no está listo (arranque de la sesión), reintenta en vez de caerse.
     let handle = loop {
         match (Bandeja { estado: consultar() }).spawn() {
