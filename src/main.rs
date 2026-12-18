@@ -2,8 +2,8 @@
 //! Solo habla con 127.0.0.1:8765; no toca el código del agente.
 use ksni::blocking::TrayMethods;
 use ksni::menu::StandardItem;
-use std::process::{Child, Command};
-use std::sync::Mutex;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const AGENTE: &str = "http://127.0.0.1:8765";
@@ -84,13 +84,16 @@ fn ventana_ajustes() {
 
 /// Abre la ventana de ajustes; si ya hay una abierta no abre otra.
 fn abrir_ajustes() {
-    static ABIERTA: Mutex<Option<Child>> = Mutex::new(None);
-    let mut abierta = ABIERTA.lock().unwrap_or_else(|e| e.into_inner());
-    if abierta.as_mut().is_some_and(|h| h.try_wait().ok().flatten().is_none()) {
+    static ABIERTA: AtomicBool = AtomicBool::new(false);
+    if ABIERTA.swap(true, Ordering::SeqCst) {
         return;
     }
-    let Ok(yo) = std::env::current_exe() else { return };
-    *abierta = Command::new(yo).arg("--ajustes").spawn().ok(); // el hijo se espera arriba con try_wait
+    let hijo = std::env::current_exe().ok().and_then(|yo| Command::new(yo).arg("--ajustes").spawn().ok());
+    match hijo {
+        // El hilo espera al hijo apenas se cierra: sin zombis, y libera el candado.
+        Some(mut h) => { std::thread::spawn(move || { let _ = h.wait(); ABIERTA.store(false, Ordering::SeqCst); }); }
+        None => ABIERTA.store(false, Ordering::SeqCst),
+    }
 }
 
 impl ksni::Tray for Bandeja {
