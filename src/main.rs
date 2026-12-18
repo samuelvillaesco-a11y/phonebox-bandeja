@@ -26,18 +26,32 @@ fn estado_de(json: Option<&str>, ahora_ms: u64) -> Estado {
     let Some(json) = json else { return Estado::AgenteApagado };
     let Ok(serde_json::Value::Array(tels)) = serde_json::from_str(json) else { return Estado::AgenteApagado };
     tels.iter()
-        .filter(|t| t["lastSeen"].as_u64().is_some_and(|v| ahora_ms.saturating_sub(v) < CONECTADO_SI_VISTO_HACE_MS))
+        // abs_diff: un lastSeen muy en el futuro (reloj raro) no cuenta como conectado.
+        .filter(|t| t["lastSeen"].as_u64().is_some_and(|v| ahora_ms.abs_diff(v) < CONECTADO_SI_VISTO_HACE_MS))
         .map(|t| {
-            let nombre = t["name"].as_str().or(t["model"].as_str()).unwrap_or("teléfono");
-            format!("{nombre} · {}", t["via"].as_str().unwrap_or("?"))
+            let nombre = limpio(t["name"].as_str().or(t["model"].as_str()).unwrap_or("teléfono"));
+            format!("{nombre} · {}", limpio(t["via"].as_str().unwrap_or("?")))
         })
         .next()
         .map_or(Estado::SinTelefono, Estado::Conectado)
 }
 
+/// Texto del agente para mostrar: sin caracteres de control y de 40 como máximo.
+fn limpio(t: &str) -> String {
+    t.chars().filter(|c| !c.is_control()).take(40).collect()
+}
+
+/// Lanza un programa y lo espera en un hilo, para no dejar procesos zombi.
+fn lanzar(cmd: &mut Command) -> std::io::Result<()> {
+    let mut hijo = cmd.spawn()?;
+    std::thread::spawn(move || { let _ = hijo.wait(); });
+    Ok(())
+}
+
 fn consultar() -> Estado {
+    // Sin redirecciones: otro proceso local podría suplantar el puerto y mandarnos a otro sitio.
     let resp = ureq::get(&format!("{AGENTE}/api/phones"))
-        .config().timeout_global(Some(Duration::from_secs(3))).build()
+        .config().timeout_global(Some(Duration::from_secs(3))).max_redirects(0).build()
         .call()
         .ok()
         .and_then(|mut r| r.body_mut().read_to_string().ok());
@@ -53,12 +67,10 @@ fn abrir_ajustes() {
         .status()
         .is_ok_and(|s| s.success());
     let brave = hay_brave.then(|| {
-        Command::new("flatpak")
-            .args(["run", "com.brave.Browser", &format!("--app={AGENTE}"), "--class=PhoneBox"])
-            .spawn()
+        lanzar(Command::new("flatpak").args(["run", "com.brave.Browser", &format!("--app={AGENTE}"), "--class=PhoneBox"]))
     });
     if !matches!(brave, Some(Ok(_))) {
-        let _ = Command::new("xdg-open").arg(AGENTE).spawn();
+        let _ = lanzar(Command::new("xdg-open").arg(AGENTE));
     }
 }
 
@@ -80,7 +92,7 @@ impl ksni::Tray for Bandeja {
                 activate: Box::new(|_: &mut Self| abrir_ajustes()), ..Default::default() }.into(),
             StandardItem { label: "Reiniciar agente".into(), icon_name: "view-refresh".into(),
                 activate: Box::new(|_: &mut Self| {
-                    let _ = Command::new("systemctl").args(["--user", "restart", "phonebox"]).spawn();
+                    let _ = lanzar(Command::new("systemctl").args(["--user", "restart", "phonebox"]));
                 }), ..Default::default() }.into(),
             StandardItem { label: "Quitar ícono".into(), icon_name: "application-exit".into(),
                 activate: Box::new(|_: &mut Self| std::process::exit(0)), ..Default::default() }.into(),
@@ -99,7 +111,13 @@ impl Bandeja {
 }
 
 fn main() {
-    let handle = Bandeja { estado: consultar() }.spawn().expect("no se pudo crear el ícono de bandeja");
+    // Si el panel aún no está listo (arranque de la sesión), reintenta en vez de caerse.
+    let handle = loop {
+        match (Bandeja { estado: consultar() }).spawn() {
+            Ok(h) => break h,
+            Err(e) => { eprintln!("phonebox-bandeja: sin bandeja del sistema ({e}); reintento en 5 s"); std::thread::sleep(Duration::from_secs(5)); }
+        }
+    };
     loop {
         std::thread::sleep(Duration::from_secs(10));
         let nuevo = consultar();
@@ -119,5 +137,19 @@ mod tests {
         let j = r#"[{"model":"moto g22","lastSeen":1000,"via":"USB","name":null}]"#;
         assert_eq!(estado_de(Some(j), 5_000), Estado::Conectado("moto g22 · USB".into()));
         assert_eq!(estado_de(Some(j), 1000 + CONECTADO_SI_VISTO_HACE_MS), Estado::SinTelefono);
+    }
+
+    #[test]
+    fn lastseen_en_el_futuro_no_cuenta() {
+        let j = r#"[{"model":"x","lastSeen":9000000000000,"via":"USB"}]"#;
+        assert_eq!(estado_de(Some(j), 5_000), Estado::SinTelefono);
+    }
+
+    #[test]
+    fn texto_del_agente_se_limpia() {
+        let j = format!(r#"[{{"model":"a\u001b[31mb{}","lastSeen":1000,"via":"USB"}}]"#, "z".repeat(80));
+        let e = estado_de(Some(&j), 1000);
+        let Estado::Conectado(t) = e else { panic!("{e:?} con {j}") };
+        assert!(!t.contains('\u{1b}') && t.chars().count() <= 40 + " · USB".len());
     }
 }
